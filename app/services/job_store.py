@@ -142,9 +142,9 @@ def _jobs_by_collection_key(collection_id: str) -> str:
 def _create_job_redis(
     collection_id: str, owner_id: int | None = None, job_label: str | None = None
 ) -> JobInfo:
-    import redis
-    settings = get_settings()
-    r = redis.from_url(settings.redis_url, decode_responses=True)
+    from app.services.redis_client import get_shared_redis
+
+    r = get_shared_redis()
     job_id = str(uuid.uuid4())
     job = JobInfo(
         job_id=job_id,
@@ -185,18 +185,8 @@ def _create_job_redis(
     return job
 
 
-def _get_job_redis(job_id: str) -> JobInfo | None:
-    import redis
-    settings = get_settings()
-    key = _redis_key(job_id)
-    read_attempts = max(1, int(getattr(settings, "redis_retry_read_max_attempts", 15) or 15))
-
-    def _read() -> dict:
-        r = redis.from_url(settings.redis_url, decode_responses=True)
-        return r.hgetall(key)
-
-    raw = run_redis_retry("get_job", _read, max_attempts=read_attempts)
-    if not raw:
+def _job_info_from_hash(raw: dict | None) -> JobInfo | None:
+    if not raw or not raw.get("job_id"):
         return None
     finished_at = None
     if raw.get("finished_at"):
@@ -228,6 +218,20 @@ def _get_job_redis(job_id: str) -> JobInfo | None:
     )
 
 
+def _get_job_redis(job_id: str) -> JobInfo | None:
+    from app.services.redis_client import get_shared_redis
+
+    settings = get_settings()
+    key = _redis_key(job_id)
+    read_attempts = max(1, int(getattr(settings, "redis_retry_read_max_attempts", 15) or 15))
+
+    def _read() -> dict:
+        return get_shared_redis().hgetall(key)
+
+    raw = run_redis_retry("get_job", _read, max_attempts=read_attempts)
+    return _job_info_from_hash(raw)
+
+
 def _update_job_redis(
     job_id: str,
     *,
@@ -238,9 +242,9 @@ def _update_job_redis(
     items_failed: int | None = None,
     finished_at: datetime | None = None,
 ) -> JobInfo | None:
-    import redis
-    settings = get_settings()
-    r = redis.from_url(settings.redis_url, decode_responses=True)
+    from app.services.redis_client import get_shared_redis
+
+    r = get_shared_redis()
     key = _redis_key(job_id)
     if not run_redis_retry("update_job_exists", lambda: r.exists(key)):
         return None
@@ -325,9 +329,9 @@ def _list_jobs_for_collection_memory(collection_id: str, limit: int) -> list[Job
 
 
 def _list_jobs_for_collection_redis(collection_id: str, limit: int) -> list[JobInfo]:
-    import redis
-    settings = get_settings()
-    r = redis.from_url(settings.redis_url, decode_responses=True)
+    from app.services.redis_client import get_shared_redis
+
+    r = get_shared_redis()
     coll_key = _jobs_by_collection_key(collection_id)
     job_ids = r.lrange(coll_key, 0, limit - 1)
     jobs: list[JobInfo] = []
@@ -390,18 +394,23 @@ def _list_all_jobs_memory(limit: int) -> list[JobInfo]:
 
 
 def _list_all_jobs_redis(limit: int) -> list[JobInfo]:
-    import redis
-    settings = get_settings()
-    r = redis.from_url(settings.redis_url, decode_responses=True)
+    from app.services.redis_client import get_shared_redis
+
+    r = get_shared_redis()
     prefix = "geofastmap:job:"
     job_ids: list[str] = []
     for key in r.scan_iter(match=prefix + "*", count=500):
         if key.startswith(prefix) and key != prefix:
             job_ids.append(key[len(prefix) :])
     jobs: list[JobInfo] = []
-    for jid in job_ids:
-        job = _get_job_redis(jid)
-        if job:
-            jobs.append(job)
+    for i in range(0, len(job_ids), 200):
+        part = job_ids[i : i + 200]
+        pipe = r.pipeline()
+        for jid in part:
+            pipe.hgetall(_redis_key(jid))
+        for raw in pipe.execute():
+            job = _job_info_from_hash(raw)
+            if job:
+                jobs.append(job)
     jobs.sort(key=lambda j: j.updated_at, reverse=True)
     return jobs[:limit]

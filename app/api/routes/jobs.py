@@ -28,8 +28,13 @@ from app.services.bulk_queue import (
 from app.services.bulk_staging import drop_staging_table_sync
 from app.services.bulk_storage import get_bulk_storage
 from app.services.job_store import get_job, list_all_jobs, list_all_jobs_unpaginated, list_jobs_for_collection, update_job
-from app.services.process_queue import get_process_job_meta
-from app.services.tile_build_queue import clear_pending, get_latest_tile_build_job, update_tile_build_job
+from app.services.process_queue import get_process_job_meta, get_process_job_metas
+from app.services.tile_build_queue import (
+    clear_pending,
+    get_latest_tile_build_job,
+    latest_tile_build_job_ids,
+    update_tile_build_job,
+)
 from app.utils.job_display import PROCESS_TYPE_LABELS, build_job_view_dict
 
 router = APIRouter()
@@ -302,11 +307,12 @@ def cancel_job_record(job) -> dict:
 
 
 def _build_job_dicts(jobs, include_owner_username: bool = False, owner_names: dict | None = None):
+    metas = get_process_job_metas([j.job_id for j in jobs])
+    latest_ids = latest_tile_build_job_ids([j.collection_id for j in jobs])
     out = []
     for j in jobs:
-        meta = get_process_job_meta(j.job_id)
-        latest = get_latest_tile_build_job(j.collection_id)
-        is_tile_latest = latest is not None and latest.job_id == j.job_id
+        meta = metas.get(j.job_id)
+        is_tile_latest = latest_ids.get(j.collection_id) == j.job_id
         d = build_job_view_dict(j, meta=meta, is_tile_build_latest=is_tile_latest)
         # Back-compat for older clients / scripts
         d["is_tile_build"] = d.get("job_category") == "tile_build"

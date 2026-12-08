@@ -111,8 +111,9 @@ class TileBuildPayload:
 
 
 def _redis():
-    import redis
-    return redis.from_url(get_settings().redis_url, decode_responses=True)
+    from app.services.redis_client import get_shared_redis
+
+    return get_shared_redis()
 
 
 def _latest_key(collection_id: str) -> str:
@@ -138,9 +139,24 @@ def get_tile_build_job(job_id: str) -> "JobInfo | None":
     return get_job(job_id)
 
 
-def get_latest_tile_build_job(collection_id: str) -> "JobInfo | None":
+def latest_tile_build_job_ids(collection_ids: list[str]) -> dict[str, str]:
+    """Map collection id -> latest tile-build job id. One MGET per chunk, not one connection per row."""
+    ids = list(dict.fromkeys(c for c in collection_ids if c))
+    if not ids:
+        return {}
     r = _redis()
-    job_id = r.get(_latest_key(collection_id))
+    found: dict[str, str] = {}
+    for i in range(0, len(ids), 500):
+        part = ids[i : i + 500]
+        values = r.mget([_latest_key(c) for c in part])
+        for cid, val in zip(part, values):
+            if val:
+                found[cid] = val
+    return found
+
+
+def get_latest_tile_build_job(collection_id: str) -> "JobInfo | None":
+    job_id = latest_tile_build_job_ids([collection_id]).get(collection_id)
     if not job_id:
         return None
     return get_tile_build_job(job_id)

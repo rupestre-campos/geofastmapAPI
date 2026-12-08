@@ -2,9 +2,40 @@
 
 from __future__ import annotations
 
+import threading
 from typing import Any
 
 from app.core.config import get_settings
+
+# One pool for short commands in this process. A fresh client per call
+# (redis.from_url) opens a TCP socket each time; listing thousands of jobs
+# exhausts ephemeral ports (errno 99, EADDRNOTAVAIL) even while Redis is up.
+_shared_lock = threading.Lock()
+_shared_client: Any = None
+
+
+def get_shared_redis():
+    """Process-wide Redis client for GET/SET/HGETALL. Do not use for BRPOP."""
+    global _shared_client
+    if _shared_client is not None:
+        return _shared_client
+    with _shared_lock:
+        if _shared_client is None:
+            _shared_client = make_redis_client(max_connections=32)
+        return _shared_client
+
+
+def reset_shared_redis() -> None:
+    """Drop the cached client (tests, and after a settings change)."""
+    global _shared_client
+    with _shared_lock:
+        client = _shared_client
+        _shared_client = None
+    if client is not None:
+        try:
+            client.close()
+        except Exception:
+            pass
 
 
 def make_redis_client(

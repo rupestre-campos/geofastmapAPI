@@ -5,6 +5,7 @@ import redis as redis_lib
 
 from app.core.config import get_settings
 from app.services.job_store import get_job
+from app.services.redis_client import reset_shared_redis
 
 
 @pytest.fixture(autouse=True)
@@ -14,7 +15,9 @@ def redis_queue_fast_retry(monkeypatch):
     monkeypatch.setenv("REDIS_RETRY_MAX_SECONDS", "0.05")
     monkeypatch.setenv("REDIS_RETRY_READ_MAX_ATTEMPTS", "6")
     get_settings.cache_clear()
+    reset_shared_redis()
     yield
+    reset_shared_redis()
     get_settings.cache_clear()
 
 

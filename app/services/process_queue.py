@@ -109,8 +109,9 @@ class ProcessJobPayload:
 
 
 def _redis():
-    import redis
-    return redis.from_url(get_settings().redis_url, decode_responses=True)
+    from app.services.redis_client import get_shared_redis
+
+    return get_shared_redis()
 
 
 def _meta_key(job_id: str) -> str:
@@ -159,25 +160,44 @@ def store_process_job_meta(
         pass
 
 
+def _parse_process_meta(raw: dict) -> dict:
+    out = dict(raw)
+    if "collection_ids" in out:
+        try:
+            out["collection_ids"] = json.loads(out["collection_ids"])
+        except Exception:
+            out["collection_ids"] = []
+    return out
+
+
 def get_process_job_meta(job_id: str) -> dict | None:
     """Return process job metadata dict or None. collection_ids is parsed from JSON if present."""
+    found = get_process_job_metas([job_id])
+    return found.get(job_id)
+
+
+def get_process_job_metas(job_ids: list[str]) -> dict[str, dict]:
+    """Batch metadata lookup. Missing jobs are omitted. Redis errors yield an empty map."""
     if get_settings().process_queue_type != "redis":
-        return None
+        return {}
+    unique = list(dict.fromkeys(j for j in job_ids if j))
+    if not unique:
+        return {}
     try:
         r = _redis()
-        key = _meta_key(job_id)
-        raw = r.hgetall(key)
-        if not raw:
-            return None
-        out = dict(raw)
-        if "collection_ids" in out:
-            try:
-                out["collection_ids"] = json.loads(out["collection_ids"])
-            except Exception:
-                out["collection_ids"] = []
+        out: dict[str, dict] = {}
+        for i in range(0, len(unique), 200):
+            part = unique[i : i + 200]
+            pipe = r.pipeline()
+            for jid in part:
+                pipe.hgetall(_meta_key(jid))
+            rows = pipe.execute()
+            for jid, raw in zip(part, rows):
+                if raw:
+                    out[jid] = _parse_process_meta(raw)
         return out
     except Exception:
-        return None
+        return {}
 
 
 def set_process_job_result(job_id: str, result_collection_id: str) -> None:
